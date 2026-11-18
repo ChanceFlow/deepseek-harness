@@ -48,6 +48,14 @@ apps/cli/docs/
 worktrees/
 .agents/worktrees/
 .typert-*/
+# Local install helper: maps @earendil-works to the public mirror for this
+# checkout (the lockfile pins a version the local Gitea npm mirror lacks).
+.npmrc
+
+# Fork release staging: packed tarballs from the local registry publish flow.
+/dist/
+/apps/cli/dist/
+
 native/system/test/bin/
 
 # Generated company-signed CUA release record.

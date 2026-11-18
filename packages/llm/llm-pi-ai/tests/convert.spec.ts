@@ -939,6 +939,21 @@ describe('mapStopReason / mapUsage', () => {
     }))).toMatchObject({ kind: 'error', failure: { code: 'PI_AI_ERROR' } })
   })
 
+  it('retries a malformed provider generation but not a safety stop', () => {
+    // Gemini's MALFORMED_RESPONSE reaches this classifier as a known terminal
+    // reason after the adapter patch and as an unclassified one without it;
+    // both describe the provider's generation, so both are retryable.
+    for (const errorMessage of [
+      'Provider stopped with: MALFORMED_RESPONSE',
+      'Unhandled stop reason: MALFORMED_RESPONSE',
+    ]) {
+      expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+        .toMatchObject({ kind: 'error', failure: { code: 'SERVER' } })
+    }
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: 'Provider stopped with: SAFETY' })))
+      .toMatchObject({ kind: 'error', failure: { code: 'PI_AI_ERROR' } })
+  })
+
   it.each([
     // The gateway body as the Anthropic SDK renders it: the gateway's own 500 leads.
     ['a gateway 500 relaying an upstream 401', '500 {"error":{"origin":"upstream","message":"upstream returned an error response: User not found.","type":"upstream_error","code":"upstream_response_error","upstream":{"provider":"custom","status":401,"body":{"error":{"type":"<nil>","message":"User not found."},"type":"error"}}}}', 'SERVER'],
@@ -965,6 +980,11 @@ describe('mapStopReason / mapUsage', () => {
     'OpenAI Responses stream ended before a terminal response event',
     'openrouter stream ended without a terminal event',
     'Stream ended without finish_reason',
+    // A gateway's in-band `error` SSE frame reporting its own upstream drop;
+    // pi-ai rethrows the frame's data verbatim, so the message is that JSON.
+    'upstream stream disconnected: unexpected EOF',
+    '{"error":{"message":"upstream stream disconnected: unexpected EOF","type":"stream_read_error"},"type":"error"}',
+    '{"type":"error","error":{"type":"stream_read_error"}}',
   ])('maps pi-ai transport wording %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
@@ -1033,5 +1053,82 @@ describe('toStreamChunks defensive branches', () => {
       { type: 'done', reason: 'stop', message: assistant() },
     )))
     expect(chunks[0]).toEqual({ type: 'tool-call-delta', index: 0, id: '', argumentsDelta: '{}' })
+  })
+})
+
+describe('toPiContext held thinking on tool-call turns', () => {
+  const nativeToolCall = { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'pwd' } } as const
+  const synthetic = { type: 'thinking', thinking: '', thinkingSignature: 'dsh-synthetic-thinking' } as const
+  const toolCall: ContentBlock = { type: 'tool-call', id: ToolCallId('c1'), name: 'bash', arguments: '{"command":"pwd"}' }
+
+  function durable(replayContent: AssistantMessage['content']): unknown {
+    return JSON.parse(JSON.stringify(toPiReplayState(assistant({
+      api: 'anthropic-messages',
+      provider: 'p1',
+      model: 'deepseek-flash',
+      stopReason: 'toolUse',
+      content: replayContent,
+    }))))
+  }
+
+  function context(content: ContentBlock[], replayState: unknown, holdThinking: boolean) {
+    return toPiContext({
+      provider: 'p1',
+      model: 'deepseek-flash',
+      messages: [createMessage({
+        role: 'assistant',
+        content,
+        source: { kind: 'model', provider: 'p1', model: 'deepseek-flash', replayState },
+      })],
+    }, undefined, undefined, false, undefined, holdThinking)
+  }
+
+  // The endpoint rejects a request whose assistant tool-call turn omits the
+  // thinking block, and pi-ai drops an empty-text block without a signature, so
+  // the synthesized signature is what carries the block to the wire.
+  const catalogModel = getBuiltinModels('anthropic')[0]
+  if (catalogModel === undefined) throw new Error('missing Anthropic catalog model')
+  const requested = { ...catalogModel, id: 'deepseek-flash', provider: 'p1' }
+
+  it('synthesizes an empty thinking block when the provider recorded no reasoning', () => {
+    const replayed = context([toolCall], durable([nativeToolCall]), true)
+    expect(replayed.messages[0]).toMatchObject({ content: [synthetic, nativeToolCall] })
+    expect(transformMessages(replayed.messages, requested)[0]).toMatchObject({ content: [synthetic, nativeToolCall] })
+  })
+
+  it('leaves the turn as the provider recorded it when the route does not hold thinking', () => {
+    expect(context([toolCall], durable([nativeToolCall]), false).messages[0]).toMatchObject({
+      content: [nativeToolCall],
+    })
+  })
+
+  it('repairs an empty recording that carries no signature', () => {
+    const replayContent = [{ type: 'thinking' as const, thinking: '' }, nativeToolCall]
+    expect(context([{ type: 'reasoning', text: '' }, toolCall], durable(replayContent), true).messages[0])
+      .toMatchObject({ content: [synthetic, nativeToolCall] })
+  })
+
+  it('keeps recorded reasoning and its signature untouched', () => {
+    const replayContent = [{ type: 'thinking' as const, thinking: 'why', thinkingSignature: 'sig' }, nativeToolCall]
+    expect(context([{ type: 'reasoning', text: 'why' }, toolCall], durable(replayContent), true).messages[0])
+      .toMatchObject({ content: [{ type: 'thinking', thinking: 'why', thinkingSignature: 'sig' }, nativeToolCall] })
+  })
+
+  it('adds no thinking block to a turn without tool calls', () => {
+    expect(context([{ type: 'text', text: 'done' }], durable([{ type: 'text', text: 'done' }]), true).messages[0])
+      .toMatchObject({ content: [{ type: 'text', text: 'done' }] })
+  })
+
+  it('adds none to provider-neutral history, which pi-ai flattens regardless', () => {
+    const context = toPiContext({
+      provider: 'p1',
+      model: 'deepseek-flash',
+      messages: [createMessage({
+        role: 'assistant',
+        content: [toolCall],
+        source: { kind: 'model', provider: 'p1', model: 'deepseek-flash' },
+      })],
+    }, undefined, undefined, true)
+    expect(context.messages[0]).toMatchObject({ api: 'dsh-foreign', content: [nativeToolCall] })
   })
 })

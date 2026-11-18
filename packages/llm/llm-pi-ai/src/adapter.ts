@@ -453,9 +453,14 @@ export class PiAiAdapter extends LlmAdapter {
       const onReplayDegrade = (reason: string): void => {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
+      // An endpoint that accepts empty-signature thinking is the same
+      // Anthropic-compatible mode that rejects a request whose assistant
+      // tool-call turn omits the thinking block, so replayed history has to
+      // hold that block even when the provider recorded no reasoning.
+      const holdThinking = profile.compat?.allowEmptySignature === true
       const prefixDigests: PrefixDigests = new Map()
       const converted = attachments === undefined
-        ? toPiContext(request, undefined, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
+        ? toPiContext(request, undefined, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests, holdThinking)
         : await toPiContext({ ...request, signal: watchdog.signal }, {
           attachments,
           resolveImageAccess: ref => this.config.resolveImageAccess?.(attachments, ref),
@@ -466,7 +471,7 @@ export class PiAiAdapter extends LlmAdapter {
             maxPixels: profile.requestImagePixelBudget,
             maxBytes: profile.requestImageMaxBytes,
           },
-        }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
+        }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests, holdThinking)
       const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
         && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {

@@ -16,6 +16,7 @@ import {
   readClientBuildRecord,
 } from '../client-build-environment.ts'
 import { ON_DEMAND_BUNDLES } from '../../packages/util/official-bundles/src/bundles.ts'
+import { prereleaseDistTag } from './registry.ts'
 
 /**
  * Dependency sections a consumer must publish after, because npm resolves them
@@ -306,7 +307,7 @@ export abstract class ReleaseFamily {
    * @returns `next` for a prerelease, or undefined so npm uses `latest`.
    */
   distTagForVersion(version: string): string | undefined {
-    return version.includes('-') ? 'next' : undefined
+    return prereleaseDistTag(version)
   }
 
   /**

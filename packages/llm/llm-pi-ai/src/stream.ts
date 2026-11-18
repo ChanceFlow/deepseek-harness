@@ -55,6 +55,13 @@ function classifyPiAiError(message: string): BuiltinLlmFailureCode {
   // same request cannot succeed, so it is invalid, not transient.
   if (/\b413\b/.test(statusSource) || /failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
   if (/\b400\b/.test(statusSource) || /invalid.?request/i.test(message)) return 'INVALID_REQUEST'
+  // A provider-reported malformed generation — Gemini reports it as the
+  // `MALFORMED_RESPONSE` finish reason, surfaced by pi-ai as either a terminal
+  // stop reason or an unclassified one — is provider-side and usually
+  // transient: the request was accepted, so the step is safe to retry. Safety
+  // and content-filter stops keep `PI_AI_ERROR`, because a retry cannot change
+  // their deterministic outcome.
+  if (/^(?:provider stopped with|unhandled stop reason):\s*malformed_response\b/i.test(message)) return 'SERVER'
   if (/\b5\d\d\b/.test(statusSource)) return 'SERVER'
   if (/\btime(?:d)?\s*out\b|timeout/i.test(message)) return 'TIMEOUT'
   // A stream truncated before the provider's terminal event: each pi-ai provider
@@ -64,6 +71,15 @@ function classifyPiAiError(message: string): BuiltinLlmFailureCode {
   // finish_reason`). The connection dropped mid-response, so this is a transport
   // truncation, not a model-level error.
   if (/stream ended (?:before|without)\b/i.test(message)) return 'TRANSPORT'
+  // A gateway can report its own upstream drop instead of a truncated provider
+  // stream: an Anthropic-compatible route ends the response with an `error` SSE
+  // frame whose data is `{"error":{"type":"stream_read_error","message":
+  // "upstream stream disconnected: unexpected EOF"}}` (pi-ai rethrows that data
+  // verbatim as the error message). The wire closed mid-response, so this is
+  // transport truncation too.
+  if (/\bunexpected\s+EOF\b|\bstream[_\s]+(?:read[_\s]+error|(?:was[_\s]+)?disconnected)\b/i.test(message)) {
+    return 'TRANSPORT'
+  }
   if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
     || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
     // undici renders a mid-stream socket drop as a bare `terminated` (its

@@ -207,8 +207,9 @@ function appendAssistant(
   toolNames: Map<ToolCallId, string>,
   onReplayDegrade?: (reason: string) => void,
   prefixDigests?: PrefixDigests,
+  holdThinking = false,
 ): void {
-  const assistant = toPiAssistant(message, onReplayDegrade, prefixDigests)
+  const assistant = toPiAssistant(message, onReplayDegrade, prefixDigests, holdThinking)
   for (const block of assistant.content) {
     if (block.type === 'toolCall') toolNames.set(brandString<ToolCallId>(block.id), block.name)
   }
@@ -224,6 +225,7 @@ function appendSharedHistory(
   supportsMidConvoSystemMessages: boolean,
   onReplayDegrade?: (reason: string) => void,
   prefixDigests?: PrefixDigests,
+  holdThinking = false,
 ): boolean {
   if (message.role === 'developer') {
     appendDeveloper(message, options, messages)
@@ -242,7 +244,7 @@ function appendSharedHistory(
     return true
   }
   if (message.role === 'assistant') {
-    appendAssistant(message, messages, toolNames, onReplayDegrade, prefixDigests)
+    appendAssistant(message, messages, toolNames, onReplayDegrade, prefixDigests, holdThinking)
     return true
   }
   return false
@@ -253,6 +255,7 @@ function textOnlyContext(
   supportsMidConvoSystemMessages: boolean,
   onReplayDegrade?: (reason: string) => void,
   prefixDigests?: PrefixDigests,
+  holdThinking = false,
 ): PiContext {
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
@@ -262,7 +265,9 @@ function textOnlyContext(
     if (contentHasImage(message.content)) {
       throw new LlmError('pi-ai image conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT')
     }
-    if (appendSharedHistory(message, options, messages, toolNames, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)) continue
+    if (appendSharedHistory(
+      message, options, messages, toolNames, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests, holdThinking,
+    )) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, flattenText(message)))
       continue
@@ -313,6 +318,7 @@ export function requestImageTarget(ref: ImageAttachmentRef, budget: PiImageReque
  * @param images - absent; selects the synchronous conversion.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
  * @param supportsMidConvoSystemMessages - native model capability; otherwise later system text becomes a user-role system-reminder.
+ * @param holdThinking - forwarded to {@link toPiAssistant}; see its `holdThinking` parameter.
  * @param prefixDigests - receives the recorded request-prefix digest of each replayed assistant message that has one.
  * @returns the pi-ai context; `tools` is omitted when the request declares none.
  * @throws {LlmError} `UNSUPPORTED_CONTENT` for images in any history role, including a leading system message.
@@ -323,6 +329,7 @@ export function toPiContext(
   onReplayDegrade?: (reason: string) => void,
   supportsMidConvoSystemMessages?: boolean,
   prefixDigests?: PrefixDigests,
+  holdThinking?: boolean,
 ): PiContext
 /**
  * Convert harness history to a pi-ai Context while resolving durable images.
@@ -336,6 +343,7 @@ export function toPiContext(
  * @param images - attachment provider, current path resolver, and request limits.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
  * @param supportsMidConvoSystemMessages - native model capability; otherwise later system text becomes a user-role system-reminder.
+ * @param holdThinking - forwarded to {@link toPiAssistant}; see its `holdThinking` parameter.
  * @param prefixDigests - receives the recorded request-prefix digest of each replayed assistant message that has one.
  * @returns the asynchronously resolved pi-ai context.
  */
@@ -345,6 +353,7 @@ export function toPiContext(
   onReplayDegrade?: (reason: string) => void,
   supportsMidConvoSystemMessages?: boolean,
   prefixDigests?: PrefixDigests,
+  holdThinking?: boolean,
 ): Promise<PiContext>
 export function toPiContext(
   options: GenerateOptions,
@@ -352,10 +361,11 @@ export function toPiContext(
   onReplayDegrade?: (reason: string) => void,
   supportsMidConvoSystemMessages = false,
   prefixDigests?: PrefixDigests,
+  holdThinking = false,
 ): PiContext | Promise<PiContext> {
   return images === undefined
-    ? textOnlyContext(options, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)
-    : toPiContextWithImages(options, images, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)
+    ? textOnlyContext(options, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests, holdThinking)
+    : toPiContextWithImages(options, images, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests, holdThinking)
 }
 
 async function toPiContextWithImages(
@@ -364,6 +374,7 @@ async function toPiContextWithImages(
   supportsMidConvoSystemMessages: boolean,
   onReplayDegrade?: (reason: string) => void,
   prefixDigests?: PrefixDigests,
+  holdThinking = false,
 ): Promise<PiContext> {
   const { attachments, resolveImageAccess, maxRequestImageBytes, maxRequestImages, imageOffloadCountQuantum } = images
   const requestImagePolicy = images.requestImagePolicy ?? {
@@ -398,7 +409,9 @@ async function toPiContextWithImages(
   const messages: PiMessage[] = []
 
   for (const message of exactMessages) {
-    if (appendSharedHistory(message, options, messages, toolNames, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests)) continue
+    if (appendSharedHistory(
+      message, options, messages, toolNames, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests, holdThinking,
+    )) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess)))
       continue

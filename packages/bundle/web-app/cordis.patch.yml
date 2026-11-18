@@ -179,7 +179,8 @@
     # by the web-runtime row below through the fallback seat. Routing and
     # browser-facing asset paths do not depend on the advertised URL, which the
     # web-runtime row owns; Connection reads trust authorities from webStartup.
-    # This row rejects wildcard binds.
+    # This fork admits a wildcard bind so one listener serves every interface
+    # (DIFF.md D3).
     - id: webserver
       name: '@deepseek-ai/dsh-host-webserver'
       inject: [webStartup]
