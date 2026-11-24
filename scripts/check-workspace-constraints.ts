@@ -226,6 +226,17 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   '@deepseek-ai/dsh-tencent-meeting': ['skills'],
   // The DingTalk entry skill travels with the package; the plugin copies it beside the downloaded guides.
   '@deepseek-ai/dsh-dingtalk': ['skills'],
+  // The fork's local agent presets ship their prompt plugins beside the preset
+  // patches that import them by package subpath; startup and runtime share the
+  // advertised URL parser.
+  '@deepseek-ai/dsh-web-app': [
+    'lib/public-url-*.js',
+    'presets/plugins/godot-backends.js',
+    'presets/plugins/jailbreak-prompt.js',
+    'presets/plugins/jailbreak-prompt.md',
+    'presets/plugins/multi-toolcall.js',
+    'presets/plugins/multi-toolcall.md',
+  ],
   '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice': ['runtime/assets.json'],
   // Node profile configuration and process bootstraps have separate bundles.
   '@deepseek-ai/dsh-ptc-runtime-node': ['lib/configuration.js', 'lib/process.js', 'lib/persistent-process.js'],
@@ -271,8 +282,6 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   // through a hashed chunk. The committed bin.js is the link target pnpm can
   // resolve at install time, before the build produces lib/bin.js.
   '@deepseek-ai/dsh-experimental-webworker-packer': ['bin.js', 'lib/repository-*.js'],
-  // Startup and runtime share the advertised URL parser.
-  '@deepseek-ai/dsh-web-app': ['lib/public-url-*.js'],
   // The headless entry and its startup row share the JSON projection code
   // through a hashed tsdown chunk; both import it by relative path.
   '@deepseek-ai/dsh-headless': ['lib/json-stream-*.js'],
