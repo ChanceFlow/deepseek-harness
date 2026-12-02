@@ -88,7 +88,17 @@ jobs:
           # every referenced project exceeds Node's default ~2 GiB heap: tsc -b
           # aborted with "Ineffective mark-compacts near heap limit" on the
           # 0.2.2-rc.1 release. Give both faces room before building.
-          export NODE_OPTIONS=--max-old-space-size=8192
+          #
+          # Bounded, because this host also runs the release job, staging, the
+          # production service, and the CI containers: the user slice's
+          # ManagedOOMMemoryPressure=kill at 40% took the runner down mid-build
+          # twice on 0.2.3-alpha.3 (16:43 and 19:39, both ~4 minutes in), which
+          # Gitea then reported as a failed job minutes later. Three concurrent
+          # gate workers with a 6 GiB heap finish the same build well under the
+          # pressure threshold; raising either without watching host memory
+          # brings the kill back.
+          export NODE_OPTIONS=--max-old-space-size=6144
+          export DSH_GATE_CONCURRENCY=3
           REPO=/home/<user>/Projects/deepseek-harness
           STAGING=/home/<user>/Projects/deepseek-harness-staging
           # Never check out a tag in the developer's working tree: that discards
