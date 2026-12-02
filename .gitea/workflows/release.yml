@@ -38,6 +38,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build the family (official client profile)
+        # The job container's 12 GB cap has to hold every concurrent gate, and
+        # the aggregate type checks size with the tree: 0.2.3-alpha.3 grew past
+        # the default worker budget and the host aggregate check died with
+        # SIGKILL (the 0.2.2 releases fit at the earlier 8 GB cap).
+        env:
+          DSH_GATE_CONCURRENCY: 6
         run: pnpm run build:official
       - name: Verify the release set
         run: pnpm run release:verify --family dsh
