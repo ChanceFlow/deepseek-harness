@@ -41,6 +41,7 @@ import { approveBuilds, recordPendingBuilds } from './build-approval.ts'
 import { checkGitConnection, checkGithubConnection, type GithubConnectionFailure } from './github-connection.ts'
 import { chooseGitTransport, sshGitSpec } from './git-transport.ts'
 import { newerVersions, VERSION_FIELDS, VERSION_LIST_FIELDS, versionFacts } from './versions.ts'
+import { readPublishedDsh } from './published-manifest.ts'
 import type {
   BundleDetail, BundleInfo, BundleRowInfo, ChangeResult, InspectOptions, InstallBundleOptions, ListVersionsOptions, ManagementError,
   PackageResult, PluginChange, PluginEntryId, PluginInfo, PluginInstallCancellation, PluginInstallProgress, PluginInstallRequestId,
@@ -101,7 +102,7 @@ const REGISTRY_URL = /^https?:\/\/\S+$/
 const RESTORED_FILES = ['package.json', 'pnpm-lock.yaml'] as const
 
 /** The manifest fields an inspection reads for a registry spec. */
-const INSPECT_FIELDS = ['name', 'version', 'description', 'dsh'] as const
+const INSPECT_FIELDS = ['name', 'version', 'description', 'dsh', 'dist'] as const
 
 /** pnpm's colour escapes, which a JSON answer may be wrapped in. */
 const ANSI_SEQUENCE = /\x1b\[[0-9;]*m/g
@@ -164,6 +165,11 @@ function refused(problem: Extract<PluginSpecInspection, { status: 'refused' }>['
   return { status: 'refused', problem, reason }
 }
 
+/** A registry as a refusal names it; what pnpm's own configuration names is not known here. */
+function registryLabel(registry: Registry): string {
+  return registry ?? 'the registry pnpm is configured with'
+}
+
 /**
  * An installed bundle an update can replace and its installed version: a registry copy with its parsed registry spec,
  * or a Git copy with the saved spec that installs it again and the repository directory it pins.
@@ -210,6 +216,11 @@ function updateRefusal<B extends Pick<BundleInfo, 'name' | 'installed' | 'availa
 type RegistryAnswer =
   | { status: 'answered'; answer: unknown; registry: Registry; attempts: RegistryAttempt[] }
   | { status: 'refused'; problem: NonNullable<RegistryAttempt['problem']>; reason: string; attempts: RegistryAttempt[] }
+
+/** A registry answer with the `dsh` field its published tarball supplies, or why that tarball could not supply it. */
+type PublishedDshAnswer =
+  | { readonly status: 'answered'; readonly answer: unknown }
+  | { readonly status: 'refused'; readonly reason: string }
 
 /**
  * Map items with at most `limit` calls in flight, stopping new calls once one answers `stop`.
@@ -349,6 +360,8 @@ export class PluginManager extends TypertRemoteService {
    * URLs against its default registry unless they belong to a named registry, so a later removal names it again.
    */
   private readonly installedFrom = new Map<string, Registry>()
+  /** The `dsh` each published tarball read declared, by registry, package, and version. */
+  private readonly publishedDsh = new Map<string, { readonly dsh?: unknown }>()
   private readonly ownerEntryId: string | undefined
   private readonly packageOperations = new Set<Promise<unknown>>()
   private readonly profile: ProfileContext
@@ -682,8 +695,10 @@ export class PluginManager extends TypertRemoteService {
         const asked = await this.askRegistries(spec.trim(), INSPECT_FIELDS, plan, parsed, signal)
         const registries = asked.attempts.map(attempt => attempt.registry)
         if (asked.status === 'refused') return { status: 'refused', problem: asked.problem, reason: asked.reason, registries }
+        const answered = await this.answerWithPublishedDsh(asked.answer, asked.registry, parsed.name, signal)
+        if (answered.status === 'refused') return { status: 'refused', problem: 'not-a-bundle', reason: answered.reason, registries }
         // pnpm prints a range's highest match as one object; npm's array of every match is read by its last entry.
-        const latest: unknown = Array.isArray(asked.answer) ? asked.answer.at(-1) : asked.answer
+        const latest: unknown = Array.isArray(answered.answer) ? answered.answer.at(-1) : answered.answer
         if (typeof latest !== 'object' || latest === null) return { status: 'refused', problem: 'unknown', reason: 'pnpm view answered no package', registries }
         const inspection = inspectionOf('registry', latest, asked.registry)
         const named = inspection.name === undefined ? { ...inspection, name: parsed.name } : inspection
@@ -718,7 +733,11 @@ export class PluginManager extends TypertRemoteService {
       const spec = `${name}@${published.version}`
       const answer = await this.askRegistries(spec, VERSION_FIELDS, [listing.registry], { kind: 'registry', spec, name }, signal)
       if (answer.status === 'refused') return answer
-      const facts = versionFacts(answer.answer, name, published.version)
+      const described = await this.answerWithPublishedDsh(answer.answer, answer.registry, name, signal)
+      if (described.status === 'refused') {
+        return { status: 'refused' as const, problem: 'unknown' as const, reason: described.reason, attempts: answer.attempts }
+      }
+      const facts = versionFacts(described.answer, name, published.version)
       let compatibility
       try { compatibility = evaluatePluginCompatibility(facts.manifest, exemptions) }
       catch (error) { return { status: 'refused' as const, problem: 'unknown' as const, reason: messageOf(error), attempts: answer.attempts } }
@@ -903,7 +922,9 @@ export class PluginManager extends TypertRemoteService {
     const plan = registryPlan(this.registryFor(name, options?.registry), await this.registries())
     const checked = await this.askRegistries(spec, VERSION_FIELDS, plan, { kind: 'registry', spec, name })
     if (checked.status === 'refused') return { code: 'operation-error', diagnostic: checked.reason }
-    const facts = versionFacts(checked.answer, name, version)
+    const described = await this.answerWithPublishedDsh(checked.answer, checked.registry, name)
+    if (described.status === 'refused') return { code: 'operation-error', diagnostic: described.reason }
+    const facts = versionFacts(described.answer, name, version)
     if (!facts.bundle) return { code: 'not-bundle' }
     let compatibility
     try { compatibility = evaluatePluginCompatibility(facts.manifest, readProfileVersionExemptions(this.profile.dir)) }
@@ -964,6 +985,51 @@ export class PluginManager extends TypertRemoteService {
     }
     /* v8 ignore next -- the plan is never empty: every attempt returns or continues to the next */
     throw new Error('no registry was asked')
+  }
+
+  /**
+   * A registry answer with the `dsh` field its published tarball declares, when the registry's metadata omits the field.
+   * A registry that keeps only a fixed subset of package.json in its metadata, as Gitea does, still publishes `dsh` in
+   * the tarball that metadata's `dist` names. Reads are cached by registry, package, and version, so listing many
+   * versions reads each published tarball once.
+   * @param answer The parsed `pnpm view` answer: one version's object, or pnpm's array of matches for a range.
+   * @param registry The registry that answered.
+   * @param name The package name a refusal names.
+   * @param signal Ends the read early.
+   * @returns The answer carrying the tarball's `dsh` when it declares one; unchanged when the answer already carries
+   * `dsh` or names no version object; or why the tarball could not supply it.
+   */
+  private async answerWithPublishedDsh(
+    answer: unknown, registry: Registry, name: string, signal?: AbortSignal,
+  ): Promise<PublishedDshAnswer> {
+    const latest: unknown = Array.isArray(answer) ? answer.at(-1) : answer
+    if (typeof latest !== 'object' || latest === null) return { status: 'answered', answer }
+    const manifest = latest as Record<string, unknown>
+    if (Object.hasOwn(manifest, 'dsh')) return { status: 'answered', answer }
+    const dist = manifest.dist
+    const tarball: unknown = typeof dist === 'object' && dist !== null ? (dist as { tarball?: unknown }).tarball : undefined
+    if (typeof tarball !== 'string') {
+      return {
+        status: 'refused',
+        reason: `${name} declares no dsh.bundle: the registry ${registryLabel(registry)} omits dsh from its metadata and names no tarball to read it from`,
+      }
+    }
+    const key = `${String(registry)}\u0000${name}\u0000${String(manifest.version)}`
+    let read = this.publishedDsh.get(key)
+    if (read === undefined) {
+      try {
+        read = await readPublishedDsh(tarball, {
+          timeoutMs: this.inspectTimeoutMs, lifetime: this.abort.signal, ...signal === undefined ? {} : { signal },
+        })
+      } catch (error) {
+        return {
+          status: 'refused',
+          reason: `${name} declares no dsh.bundle: the registry ${registryLabel(registry)} omits dsh from its metadata, and its published tarball could not be read: ${messageOf(error)}`,
+        }
+      }
+      this.publishedDsh.set(key, read)
+    }
+    return { status: 'answered', answer: { ...manifest, ...read.dsh === undefined ? {} : { dsh: read.dsh } } }
   }
 
   /** Persist a plugin entry's desired enablement and apply it on live profiles.
