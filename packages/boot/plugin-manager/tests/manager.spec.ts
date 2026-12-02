@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execa } from 'execa'
+import { create as createTar } from 'tar'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
 import {
@@ -96,6 +97,34 @@ async function fixture(reload: 'live' | 'startup' = 'live', overlay = false, pre
     await ctx.hmr.runExclusive(async () => {})
   }
   return { ctx, dir, manager: ctx.pluginManager, bundle, profile, stopHmr, overlayPath, connection, gitConnection }
+}
+
+/** Write one published package tarball, as a registry serves it, and return its bytes. */
+async function publishedTarball(home: string, manifest: object | string): Promise<Buffer> {
+  const source = join(home, 'published-tarball')
+  mkdirSync(join(source, 'package'), { recursive: true })
+  writeFileSync(join(source, 'package', 'package.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest))
+  const file = join(home, 'published.tgz')
+  await createTar({ gzip: true, cwd: source, file, portable: true }, ['package'])
+  return readFileSync(file)
+}
+
+/**
+ * Answer the manager's tarball requests by URL, as a registry's `dist.tarball` does, recording every requested URL.
+ * @param bodies - the request path to the bytes served, or the status that fails it.
+ */
+function serveTarballs(bodies: Readonly<Record<string, { bytes?: Buffer; status?: number }>>) {
+  const requests: string[] = []
+  const fetch = vi.fn(async (input: string | URL | Request): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    requests.push(url)
+    const body = bodies[new URL(url).pathname]
+    if (body?.bytes === undefined) return new Response(null, { status: body?.status ?? 404 })
+    return new Response(new Uint8Array(body.bytes), { status: body.status ?? 200 })
+  })
+  vi.stubGlobal('fetch', fetch)
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  return { origin: 'http://registry.example', requests }
 }
 
 it.each(['live', 'startup'] as const)('refuses an unsupported bundle before saving or applying it with %s reload', async (reload) => {
@@ -1324,11 +1353,11 @@ it('reads what a spec names before installing it', async () => {
   expect(await manager.inspect('dsh-x')).toEqual({
     status: 'accepted', kind: 'registry', name: 'dsh-x', version: '1.4.2', description: 'A sidebar.', bundle: true, registry: null,
   })
-  expect(view).toHaveBeenCalledWith(dir, 'dsh-x', { command: 'pnpm-test', fields: ['name', 'version', 'description', 'dsh'], timeoutMs: 1000, registry: null })
+  expect(view).toHaveBeenCalledWith(dir, 'dsh-x', { command: 'pnpm-test', fields: ['name', 'version', 'description', 'dsh', 'dist'], timeoutMs: 1000, registry: null })
   const signal = AbortSignal.abort()
   answers(JSON.stringify([{ name: 'dsh-lib', version: '1.0.0', dsh: { bundle: {} } }, { name: 'dsh-lib', version: '1.1.0', dsh: null }]))
   expect(await manager.inspect('dsh-lib@^1', undefined, signal)).toEqual({ status: 'refused', problem: 'not-a-bundle', reason: 'dsh-lib declares no dsh.bundle', registries: [null] })
-  expect(view).toHaveBeenLastCalledWith(dir, 'dsh-lib@^1', { command: 'pnpm-test', fields: ['name', 'version', 'description', 'dsh'], timeoutMs: 1000, signal, registry: null })
+  expect(view).toHaveBeenLastCalledWith(dir, 'dsh-lib@^1', { command: 'pnpm-test', fields: ['name', 'version', 'description', 'dsh', 'dist'], timeoutMs: 1000, signal, registry: null })
   // An answer that names no package keeps the name the spec gave; colour escapes around the JSON are dropped.
   answers('\x1b[36m' + JSON.stringify({ version: '0.0.1', description: '', dsh: { bundle: { patch: './p.yml' } } }) + '\x1b[39m\n')
   expect(await manager.inspect('dsh-bare')).toEqual({ status: 'accepted', kind: 'registry', name: 'dsh-bare', version: '0.0.1', bundle: true, registry: null })
@@ -1382,6 +1411,77 @@ it('reads what a spec names before installing it', async () => {
   writeFileSync(profile.installAnchor, '{}')
   expect(await manager.inspect(local)).toEqual({ status: 'accepted', kind: 'path', name: 'core', bundle: true, registry: null })
   expect(view).toHaveBeenCalledTimes(13)
+})
+
+it('reads dsh from the published tarball when the registry metadata omits it', async () => {
+  const { manager, dir, profile } = await fixture(undefined, false, undefined, {
+    inspectTimeoutMs: 5000, registry: MIRROR, fallbackRegistries: [],
+  })
+  const view = vi.spyOn(operations, 'viewProfilePackage')
+  onTestFinished(() => { view.mockRestore() })
+  const answers = (answer: object) => view.mockResolvedValueOnce({
+    exitCode: 0, stdout: JSON.stringify(answer), stderr: '', timedOut: false,
+  })
+  const { origin, requests } = serveTarballs({
+    '/bundle.tgz': {
+      bytes: await publishedTarball(profile.home, { name: 'dsh-gitea', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } } }),
+    },
+    '/plain.tgz': { bytes: await publishedTarball(profile.home, { name: 'dsh-plain', version: '1.0.0' }) },
+    '/broken.tgz': { bytes: Buffer.from('this is not a tarball') },
+    '/invalid.tgz': { bytes: await publishedTarball(profile.home, '{') },
+    '/array.tgz': { bytes: await publishedTarball(profile.home, '[]') },
+  })
+  const refusalReason = async (spec: string, answer: object): Promise<string> => {
+    answers(answer)
+    const refused = await manager.inspect(spec)
+    if (refused.status !== 'refused') throw new Error(`${spec} was accepted`)
+    return refused.reason
+  }
+  // An answer that carries dsh is accepted without reading its tarball.
+  answers({ name: 'dsh-npm', version: '2.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } }, dist: { tarball: `${origin}/never.tgz` } })
+  expect(await manager.inspect('dsh-npm')).toEqual({
+    status: 'accepted', kind: 'registry', name: 'dsh-npm', version: '2.0.0', bundle: true, registry: MIRROR,
+  })
+  expect(requests).toEqual([])
+  // A registry that omits dsh still publishes it in the tarball its metadata names.
+  answers({ name: 'dsh-gitea', version: '1.0.0', description: 'From Gitea.', dist: { tarball: `${origin}/bundle.tgz` } })
+  expect(await manager.inspect('dsh-gitea')).toEqual({
+    status: 'accepted', kind: 'registry', name: 'dsh-gitea', version: '1.0.0', description: 'From Gitea.', bundle: true, registry: MIRROR,
+  })
+  expect(requests).toEqual([`${origin}/bundle.tgz`])
+  expect(view).toHaveBeenLastCalledWith(dir, 'dsh-gitea', {
+    command: 'pnpm', fields: ['name', 'version', 'description', 'dsh', 'dist'], timeoutMs: 5000, registry: MIRROR,
+  })
+  // The tarball is read once per registry, package, and version.
+  answers({ name: 'dsh-gitea', version: '1.0.0', description: 'From Gitea.', dist: { tarball: `${origin}/bundle.tgz` } })
+  expect(await manager.inspect('dsh-gitea')).toMatchObject({ status: 'accepted', bundle: true })
+  expect(requests).toEqual([`${origin}/bundle.tgz`])
+  // A tarball that declares no dsh is not a bundle either, and keeps the plain reason.
+  answers({ name: 'dsh-plain', version: '1.0.0', dist: { tarball: `${origin}/plain.tgz` } })
+  expect(await manager.inspect('dsh-plain')).toEqual({
+    status: 'refused', problem: 'not-a-bundle', reason: 'dsh-plain declares no dsh.bundle', registries: [MIRROR],
+  })
+  // Anything that keeps the tarball from answering names the registry, its omitted field, and the cause.
+  const missing = await refusalReason('dsh-lost', { name: 'dsh-lost', version: '1.0.0', dist: { tarball: `${origin}/missing.tgz` } })
+  expect(missing).toContain('dsh-lost declares no dsh.bundle')
+  expect(missing).toContain(MIRROR)
+  expect(missing).toContain('omits dsh from its metadata')
+  expect(missing).toContain('HTTP 404')
+  expect(await refusalReason('dsh-nodist', { name: 'dsh-nodist', version: '1.0.0' })).toContain('names no tarball')
+  expect(await refusalReason('dsh-broken', { name: 'dsh-broken', version: '1.0.0', dist: { tarball: `${origin}/broken.tgz` } }))
+    .toContain('the tarball carries no package/package.json')
+  expect(await refusalReason('dsh-invalid', { name: 'dsh-invalid', version: '1.0.0', dist: { tarball: `${origin}/invalid.tgz` } }))
+    .toContain('package/package.json is not JSON')
+  expect(await refusalReason('dsh-array', { name: 'dsh-array', version: '1.0.0', dist: { tarball: `${origin}/array.tgz` } }))
+    .toContain('package/package.json is not a JSON object')
+  // The registry pnpm's own configuration names is named as such when it omits dsh and cannot answer.
+  answers({ name: 'dsh-own', version: '1.0.0', dist: { tarball: `${origin}/missing.tgz` } })
+  const own = await manager.inspect('dsh-own', { registry: null })
+  if (own.status !== 'refused') throw new Error('dsh-own was accepted')
+  expect(own.reason).toContain('the registry pnpm is configured with')
+  // A caller's signal reaches the tarball read; the answer is otherwise read the same way.
+  answers({ name: 'dsh-signed', version: '1.0.0', dist: { tarball: `${origin}/bundle.tgz` } })
+  expect(await manager.inspect('dsh-signed', undefined, new AbortController().signal)).toMatchObject({ status: 'accepted', bundle: true })
 })
 
 it('announces each manager operation as a change, and a patch generation applied outside it not at all', async () => {
@@ -1565,7 +1665,7 @@ it('asks the registries in turn while one is unreachable or stale, and names the
   expect(await manager.inspect('dsh-x')).toEqual({ status: 'accepted', kind: 'registry', name: 'dsh-x', version: '1.0.0', bundle: true, registry: MIRROR })
   expect(asked(0)).toEqual([null, MIRROR])
   expect(read).toHaveBeenCalledWith(dir, { command: 'pnpm', timeoutMs: 1000 })
-  expect(view).toHaveBeenLastCalledWith(expect.any(String), 'dsh-x', { command: 'pnpm', fields: ['name', 'version', 'description', 'dsh'], timeoutMs: 1000, registry: MIRROR })
+  expect(view).toHaveBeenLastCalledWith(expect.any(String), 'dsh-x', { command: 'pnpm', fields: ['name', 'version', 'description', 'dsh', 'dist'], timeoutMs: 1000, registry: MIRROR })
   // pnpm prints a refusal as JSON on stdout with nothing on stderr: it is read the same way, and the reason is its message.
   view.mockResolvedValueOnce({ exitCode: 1, stdout: '{\n  "error": {\n    "code": "ERR_PNPM_META_FETCH_FAIL",\n    "message": "GET https://registry.npmjs.org/dsh-x: fetch failed"\n  }\n}\n', stderr: '', timedOut: false })
   answers(manifest)
@@ -2051,7 +2151,7 @@ function extraRegistry(spec: string, fields: readonly string[]): object {
   const version = spec.slice('extra@'.length)
   if (version === '2.0.0') return { name: 'extra', version, peerDependencies: { '@deepseek-ai/dsh': '>=999.0.0' }, dsh: BUNDLE }
   if (version === '1.1.0') return { name: 'extra', version, deprecated: 'use 1.2.0', dsh: BUNDLE }
-  if (version === '1.2.0-beta.1') return { name: 'extra', version }
+  if (version === '1.2.0-beta.1') return { name: 'extra', version, dsh: null }
   // An own `engines.dsh` decides compatibility alone, so its unmet peer range does not make this version incompatible.
   if (version === '1.2.0') {
     return { name: 'extra', version, engines: { dsh: '>=0.0.0-0' }, peerDependencies: { '@deepseek-ai/dsh': '>=999.0.0' }, dsh: BUNDLE }
@@ -2079,7 +2179,7 @@ it('lists newer registry versions with tags, times, deprecation, bundle declarat
   expect(view.mock.calls.map(call => call[1])).toEqual(expect.arrayContaining(['extra', 'extra@2.0.0', 'extra@1.2.0', 'extra@1.2.0-beta.1']))
   expect(view).toHaveBeenCalledTimes(4)
   expect(view).toHaveBeenCalledWith(dir, 'extra', expect.objectContaining({ fields: ['versions', 'time', 'dist-tags'], timeoutMs: 1000 }))
-  expect(view).toHaveBeenCalledWith(dir, 'extra@1.2.0', expect.objectContaining({ fields: ['name', 'version', 'engines', 'peerDependencies', 'deprecated', 'dsh'], registry: null }))
+  expect(view).toHaveBeenCalledWith(dir, 'extra@1.2.0', expect.objectContaining({ fields: ['name', 'version', 'engines', 'peerDependencies', 'deprecated', 'dsh', 'dist'], registry: null }))
 })
 
 it('lists versions from the next registry while one is unreachable, and refuses what no registry answered', async () => {
@@ -2106,8 +2206,42 @@ it('lists versions from the next registry while one is unreachable, and refuses 
   expect(await manager.listVersions('extra')).toMatchObject({ status: 'refused', problem: 'unknown', reason: 'pnpm view answered no versions' })
   viewAnswers((spec, fields) => fields.includes('versions') ? { versions: '1.0.0' } : extraRegistry(spec, fields))
   expect(await manager.listVersions('extra')).toMatchObject({ status: 'listed', versions: [], omitted: 0 })
-  viewAnswers((_spec, fields) => fields.includes('versions') ? { versions: ['1.1.0'] } : { name: 'extra', version: '1.1.0', peerDependencies: { '@deepseek-ai/dsh': 3 } })
+  viewAnswers((_spec, fields) => fields.includes('versions') ? { versions: ['1.1.0'] } : { name: 'extra', version: '1.1.0', peerDependencies: { '@deepseek-ai/dsh': 3 }, dsh: BUNDLE })
   expect(await manager.listVersions('extra')).toMatchObject({ status: 'refused', problem: 'unknown', reason: expect.stringContaining('must be a string') as string })
+})
+
+it('lists a version bundle declaration from its published tarball when the registry metadata omits it', async () => {
+  const { manager, dir, profile } = await fixture(undefined, false, undefined, {
+    inspectTimeoutMs: 5000, registry: MIRROR, fallbackRegistries: [],
+  })
+  const tarball = await publishedTarball(profile.home, {
+    name: 'extra', version: '1.1.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  const { origin, requests } = serveTarballs({ '/extra-1.1.0.tgz': { bytes: tarball } })
+  const view = viewAnswers((_spec, fields) => fields.includes('versions')
+    ? { versions: ['1.1.0'], 'dist-tags': {} }
+    : { name: 'extra', version: '1.1.0', dist: { tarball: `${origin}/extra-1.1.0.tgz` } })
+  expect(await manager.listVersions('extra')).toMatchObject({
+    status: 'listed', registry: MIRROR, versions: [{ version: '1.1.0', bundle: true }],
+  })
+  expect(requests).toEqual([`${origin}/extra-1.1.0.tgz`])
+  expect(view).toHaveBeenCalledWith(dir, 'extra@1.1.0', expect.objectContaining({
+    fields: ['name', 'version', 'engines', 'peerDependencies', 'deprecated', 'dsh', 'dist'], registry: MIRROR,
+  }))
+  // A second listing asks the registry again but reads the tarball from the cache.
+  expect(await manager.listVersions('extra')).toMatchObject({ status: 'listed', versions: [{ version: '1.1.0', bundle: true }] })
+  expect(requests).toEqual([`${origin}/extra-1.1.0.tgz`])
+  // A tarball that cannot be read refuses the list with the registry and the cause named.
+  viewAnswers((_spec, fields) => fields.includes('versions')
+    ? { versions: ['1.1.1'], 'dist-tags': {} }
+    : { name: 'extra', version: '1.1.1', dist: { tarball: `${origin}/gone.tgz` } })
+  const refused = await manager.listVersions('extra')
+  expect(refused).toMatchObject({ status: 'refused', problem: 'unknown' })
+  if (refused.status !== 'refused') throw new Error('the version list was not refused')
+  expect(refused.reason).toContain('extra declares no dsh.bundle')
+  expect(refused.reason).toContain(MIRROR)
+  expect(refused.reason).toContain('omits dsh from its metadata')
+  expect(refused.reason).toContain('HTTP 404')
 })
 
 it('refuses to list versions of a package not installed from a registry', async () => {
@@ -2177,6 +2311,33 @@ it('updates a registry bundle by removing it and installing the exact newer vers
   expect(pnpm.mock.calls[1]?.[2]).toMatchObject({ expected: { name: 'extra', version: '1.2.0' } })
   expect(readProfileManifest('test', dir).dependencies?.extra).toBe('1.2.0')
   expect(ctx.get('managedProbe')).toBe(true)
+})
+
+it('updates a registry bundle the registry metadata declares no dsh for', async () => {
+  const { manager, dir, bundle, profile } = await fixture(undefined, false, undefined, {
+    inspectTimeoutMs: 5000, registry: MIRROR, fallbackRegistries: [],
+  })
+  const tarball = await publishedTarball(profile.home, {
+    name: 'extra', version: '1.2.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  const { origin } = serveTarballs({ '/extra-1.2.0.tgz': { bytes: tarball } })
+  viewAnswers((spec, fields) => spec === 'extra@1.2.0'
+    ? { name: 'extra', version: '1.2.0', dist: { tarball: `${origin}/extra-1.2.0.tgz` } }
+    : extraRegistry(spec, fields))
+  extraPnpm(dir, bundle)
+  expect(await manager.updateBundle('extra', '1.2.0')).toMatchObject({
+    from: '1.0.0', to: '1.2.0', step: 'install', result: { application: 'applied', version: '1.2.0' },
+  })
+  // A tarball that cannot be read refuses the update before anything changes.
+  viewAnswers((spec, fields) => spec === 'extra@1.3.0'
+    ? { name: 'extra', version: '1.3.0', dist: { tarball: `${origin}/gone.tgz` } }
+    : extraRegistry(spec, fields))
+  const refused = await manager.updateBundle('extra', '1.3.0')
+  expect(refused).toMatchObject({
+    from: '1.2.0', to: '1.3.0', step: 'check', result: { changed: false, application: 'failed', error: { code: 'operation-error' } },
+  })
+  expect(refused.result.error?.diagnostic).toContain('omits dsh from its metadata')
+  expect(refused.result.error?.diagnostic).toContain('HTTP 404')
 })
 
 it('installs the removed version again when the target fails to install', async () => {

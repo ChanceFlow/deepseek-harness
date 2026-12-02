@@ -23,6 +23,7 @@
 | [D12](#d12-网关上游断流归类为-transport) | llm-pi-ai | 网关 `error` 帧自报的上游断流归为可重试的 TRANSPORT | `bbbbd31b7b` |
 | [D13](#d13-provider-报出的畸形生成按可重试失败处理) | llm-pi-ai | provider 自报的畸形生成归为可重试的 SERVER，保留已收到的流事件 | `5d63cfeb24` |
 | [D14](#d14-发版只带-cua-provider-源码) | release | 无 macOS 签名 runner：发布 CUA provider 源码，跳过公证 helper 载荷校验 | `79d299038c` |
+| [D15](#d15-私服元数据缺-dsh-时读取发布-tarball) | plugin-manager | 私服 packument 丢掉 `dsh` 字段时，改从已发布 tarball 的 `package.json` 读取组合包声明 | 本次提交 |
 
 ## D1: LAN 非安全上下文兼容
 
@@ -137,3 +138,11 @@
 提交：`79d299038c`。
 文件：`scripts/release/publish.ts`、`.gitea/workflows/release.yml`、`REGISTRY.md`。
 同步注意：upstream 重写 helper 校验或再改 CUA 包名时按「校验被跳过」的语义重放，并核对 release workflow 仍设置 `DSH_RELEASE_CUA_PAYLOAD: source-only`、`REGISTRY.md` 仍说明源码发布；上游 `scripts/release/publish.spec.ts` 断言 `verifyCuaHelperTarball` 总被调用，只在未设置该变量的测试环境成立，设置 `source-only` 时该断言按设计失败，不是回归。0.2.3-alpha.3 合入：CUA 包名仍是 `@deepseek-ai/dsh-cua-macos`（`packages/experimental/cua-macos`），guard 段落、新包名匹配与指向本条目的注释均原样保留，`.gitea/workflows/release.yml` 仍设 `DSH_RELEASE_CUA_PAYLOAD: source-only`，`scripts/` 内无 `dsh-experimental-cua-macos` 残留；`REGISTRY.md` 仍写旧包名 `@deepseek-ai/dsh-experimental-cua-macos`，需随发版改成新名（旧名只应留在 upstream 自带的历史迁移指南里）。
+
+## D15: 私服元数据缺 dsh 时读取发布 tarball
+
+行为：`@deepseek-ai/dsh-plugin-manager` 的 `inspect`、`listVersions` 与更新检查在 registry 的 packument 元数据里读不到 `dsh` 时，改为从该版本 `dist.tarball` 指向的已发布 tarball 里读 `package/package.json` 的 `dsh` 字段，再据其判定组合包；同一次运行内按「registry + 包名 + 版本」缓存，读不到时拒绝并点名 registry、说明元数据被裁剪以及 tarball 读取的底层原因。
+目的：Gitea 的 npm registry 只持久化固定字段集（`_id`/`author`/`dependencies`/`description`/`devDependencies`/`dist`/`homepage`/`license`/`name`/`peerDependencies`/`readme`/`repository`/`version`），`dsh` 被丢弃，而 tarball 里的 `package.json` 完整；不回落时插件页会把私服发布的每个组合包都判成「declares no dsh.bundle」，`0.2.3-alpha.3` 起 feishu/wecom 等 connector 只能从插件页安装，因此这条路径必须可用。
+提交：本次提交。
+文件：`packages/boot/plugin-manager/src/published-manifest.ts`、`packages/boot/plugin-manager/src/index.ts`、`packages/boot/plugin-manager/src/versions.ts`、`packages/boot/plugin-manager/package.json`、`packages/boot/plugin-manager/tests/manager.spec.ts`。
+同步注意：回退只在元数据缺 `dsh` 时触发，合规 registry（如 npmjs）不产生额外下载；tarball 只用于读元数据，安装时仍以 registry 记录的 integrity 为准，且沿用 `fetchBody` 的单次读取上限与超时。tarball 读取沿用 dsh 进程的 fetch（含 `undici-proxy` 引导的代理规则），匿名可读的私服直接命中，需要鉴权的 registry 会以 HTTP 状态拒绝并在报错里说明。upstream 若自己也加上同样的回落（或 Gitea 改为保留完整元数据），删除本条目并核对 `inspect`/`listVersions`/`checkRegistryUpdate` 三处不再重复下载。
