@@ -85,21 +85,15 @@ jobs:
       - name: Check out the released tag into the staging worktree and restart staging
         run: |
           export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
-          # A tag checkout invalidates the incremental client build, and rebuilding
-          # every referenced project exceeds Node's default ~2 GiB heap: tsc -b
-          # aborted with "Ineffective mark-compacts near heap limit" on the
-          # 0.2.2-rc.1 release. Give both faces room before building.
-          #
-          # Bounded, because this host also runs the release job, staging, the
-          # production service, and the CI containers: the user slice's
-          # ManagedOOMMemoryPressure=kill at 40% took the runner down mid-build
-          # twice on 0.2.3-alpha.3 (16:43 and 19:39, both ~4 minutes in), which
-          # Gitea then reported as a failed job minutes later. Three concurrent
-          # gate workers with a 6 GiB heap finish the same build well under the
-          # pressure threshold; raising either without watching host memory
-          # brings the kill back.
-          export NODE_OPTIONS=--max-old-space-size=6144
-          export DSH_GATE_CONCURRENCY=3
+          # A tag checkout has neither built packages nor native/system's
+          # gitignored system.node (needed by session file locking), and
+          # `build:lib` runs the monolithic host aggregate check (>4 GiB RSS,
+          # thrashing under act-runner-host's memory guard) while still skipping
+          # `build:native-system`. `build:artifacts` builds system.node, all host
+          # and client libraries/bundles, Desktop bundle, and the web frontend in
+          # ~80s without repeating the aggregate typechecks the release job passed.
+          export NODE_OPTIONS=--max-old-space-size=4096
+          export DSH_GATE_CONCURRENCY=2
           REPO=/home/<user>/Projects/deepseek-harness
           STAGING=/home/<user>/Projects/deepseek-harness-staging
           # Never check out a tag in the developer's working tree: that discards
@@ -118,12 +112,7 @@ jobs:
           cp "$REPO/.npmrc" "$STAGING/.npmrc"
           cd "$STAGING"
           pnpm install --frozen-lockfile
-          # The source launch serves the checkout's built client bundles, and
-          # the web frontend imports their exported assets: build both faces
-          # before the frontend, or a checkout without prior build output fails
-          # on a missing package asset (2026-09-25 rc.2 release).
-          pnpm run build:lib
-          pnpm run build:web
+          pnpm run build:artifacts
           systemctl --user restart dsh-staging
           systemctl --user is-active dsh-staging
           # Probe staging with the process launch token the service writes to its
