@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -93,5 +93,21 @@ describe('generated SDK preset patches', () => {
     const root = repository()
     writeFileSync(join(root, 'packages/bundle/web-app/package.json'), JSON.stringify({ dsh: { bundle: { patch: './cordis.patch.yml' } } }))
     expect(() => expectedSdkPresetPatches(root)).toThrow('lists no file under ./presets/')
+  })
+
+  it('leaves a fork-owned declaration out of the SDK preset bundle', () => {
+    const root = repository()
+    const web = join(root, 'packages/bundle/web-app')
+    writeFileSync(join(web, 'package.json'), JSON.stringify({
+      dsh: { bundle: { patch: ['./cordis.patch.yml', './presets/standard.patch.yml', './presets/advanced.patch.yml'] } },
+    }))
+    writeFileSync(join(web, 'presets/advanced.patch.yml'), '- insert: []\n')
+
+    const expected = expectedSdkPresetPatches(root)
+    expect([...expected.files.keys()]).toEqual(['./presets/standard.patch.yml'])
+    expect(expected.patch).toEqual(['./cordis.patch.yml', './presets/standard.patch.yml'])
+
+    writeSdkPresetPatches(expected, root)
+    expect(existsSync(join(root, 'packages/bundle/sdk-preset/presets/advanced.patch.yml'))).toBe(false)
   })
 })

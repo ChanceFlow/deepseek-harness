@@ -4,8 +4,11 @@ import semver from 'semver'
 /** The fields a version listing prints for the package: every version, its publication times, and its dist-tags. */
 export const VERSION_LIST_FIELDS = ['versions', 'time', 'dist-tags'] as const
 
-/** The fields read for one version: what decides whether it can replace an installed bundle. */
-export const VERSION_FIELDS = ['name', 'version', 'engines', 'peerDependencies', 'deprecated', 'dsh'] as const
+/**
+ * The fields read for one version: what decides whether it can replace an installed bundle, and the `dist` tarball a
+ * fallback reads `dsh` from when the registry's metadata omits it.
+ */
+export const VERSION_FIELDS = ['name', 'version', 'engines', 'peerDependencies', 'deprecated', 'dsh', 'dist'] as const
 
 /** One published version newer than the installed one, before its own manifest is read. */
 export interface PublishedVersion {

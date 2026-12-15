@@ -21,6 +21,13 @@ const TARGET = 'packages/bundle/sdk-preset'
 const OWN_PATCH = './cordis.patch.yml'
 /** Package-relative directory that holds the declarations in both bundles. */
 const PRESETS = './presets/'
+/**
+ * Fork-owned declarations the SDK preset bundle must not copy. Each names a
+ * `@deepseek-ai/dsh-web-app/presets/plugins/*` row that `dsh-sdk-preset` does not depend on, and
+ * `advanced` also overrides `agent-preset-registry.default`, so a copy would both fail to resolve
+ * its plugin row and change the SDK profile's default preset. DIFF.md D16 owns this difference.
+ */
+const FORK_PRESETS = new Set(['./presets/advanced.patch.yml', './presets/godot.patch.yml', './presets/jailbreak.patch.yml'])
 
 /** The part of a bundle manifest this generator reads and writes. */
 interface BundleManifest {
@@ -71,7 +78,7 @@ export function renderCopy(file: string, source: string): string {
  * @throws {Error} when the Web bundle lists no preset declaration.
  */
 export function expectedSdkPresetPatches(root: string = ROOT): SdkPresetPatches {
-  const listed = presetPatchFiles(readManifest(root, SOURCE))
+  const listed = presetPatchFiles(readManifest(root, SOURCE)).filter(file => !FORK_PRESETS.has(file))
   if (listed.length === 0) throw new Error(`gen-sdk-preset-patches: ${SOURCE}/package.json lists no file under ${PRESETS}`)
   const files = new Map(listed.map(file => [file, renderCopy(file, readFileSync(join(root, SOURCE, file), 'utf8'))]))
   return { files, patch: [OWN_PATCH, ...listed], published: listed.map(file => file.slice(2)) }

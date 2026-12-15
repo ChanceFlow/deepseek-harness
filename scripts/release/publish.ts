@@ -189,14 +189,20 @@ export async function publishRelease(familyId: string, directory: string, distTa
     return { tarball, ...packedIdentity(tarball) }
   })
   const root = resolve(import.meta.dirname, '../..')
+  // The fork publishes the CUA providers from sources only: the notarized macOS and
+  // Windows helpers are built by upstream's signing CI, and this repository has no
+  // signing runner. DIFF.md D14 owns the difference.
+  const sourceOnly = process.env.DSH_RELEASE_CUA_PAYLOAD === 'source-only'
   if (family.id === 'dsh') {
     const [windows, duplicate] = order.filter(member => member.name === '@deepseek-ai/dsh-cua-windows')
     if (!windows || duplicate) throw new Error('DSH publication requires exactly one Windows CUA package in publish-order.txt')
-    verifyWindowsHelperTarball(windows.tarball, { commit: capture('git', ['rev-parse', 'HEAD'], { cwd: root }) })
+    if (!sourceOnly) verifyWindowsHelperTarball(windows.tarball, { commit: capture('git', ['rev-parse', 'HEAD'], { cwd: root }) })
   }
-  for (const member of order) {
-    if (member.name !== '@deepseek-ai/dsh-cua-macos') continue
-    await verifyCuaHelperTarball(member.tarball, { sourceDigest: cuaHelperSourceDigest(root) })
+  if (!sourceOnly) {
+    for (const member of order) {
+      if (member.name !== '@deepseek-ai/dsh-cua-macos') continue
+      await verifyCuaHelperTarball(member.tarball, { sourceDigest: cuaHelperSourceDigest(root) })
+    }
   }
   if (distTag !== undefined) {
     for (const member of order) verifyDistTag(member, distTag)

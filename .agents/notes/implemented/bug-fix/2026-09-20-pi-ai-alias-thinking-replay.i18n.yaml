@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-09-20-pi-ai-alias-thinking-replay.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-09-20-pi-ai-alias-thinking-replay.md
+/agent-note-replaying-an-aliased-anthropic-answer-as-the-requested-model:
+  en: daf47637215d5ce0
+  zh: 548253ac5f99e7b8
+/agent-note-replaying-an-aliased-anthropic-answer-as-the-requested-model/problem:
+  en: 5a4f4a98e9d3a8a0
+  zh: e24f71d8f0e22395
+/agent-note-replaying-an-aliased-anthropic-answer-as-the-requested-model/decision:
+  en: fe4af001abefd05e
+  zh: 15709533eccc7371
+/agent-note-replaying-an-aliased-anthropic-answer-as-the-requested-model/alternatives-considered:
+  en: b95d7fa48743e1d9
+  zh: 1f5322939a49367d
+/agent-note-replaying-an-aliased-anthropic-answer-as-the-requested-model/consequences:
+  en: 24f6f5576109bfb2
+  zh: 16c4592167e9e4db

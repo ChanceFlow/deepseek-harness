@@ -55,6 +55,15 @@ function transportCode(message: string): Extract<BuiltinLlmFailureCode, 'TIMEOUT
   // finish_reason`). The connection dropped mid-response, so this is a transport
   // truncation, not a model-level error.
   if (/stream ended (?:before|without)\b/i.test(message)) return 'TRANSPORT'
+  // A gateway can report its own upstream drop instead of a truncated provider
+  // stream: an Anthropic-compatible route ends the response with an `error` SSE
+  // frame whose data is `{"error":{"type":"stream_read_error","message":
+  // "upstream stream disconnected: unexpected EOF"}}` (pi-ai rethrows that data
+  // verbatim as the error message). The wire closed mid-response, so this is
+  // transport truncation too.
+  if (/\bunexpected\s+EOF\b|\bstream[_\s]+(?:read[_\s]+error|(?:was[_\s]+)?disconnected)\b/i.test(message)) {
+    return 'TRANSPORT'
+  }
   if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
     || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
     // undici renders a mid-stream socket drop as `terminated`; Node's stream
@@ -91,6 +100,11 @@ function classifyPiAiError(message: string, status?: number, rawStopReason?: str
   // Gemini ends a generation with this stop for a transient failure on its side, which pi-ai
   // retries. `MALFORMED_FUNCTION_CALL` reports invalid model output and keeps `PI_AI_ERROR`.
   if (status === undefined && rawStopReason === 'MALFORMED_RESPONSE') return 'SERVER'
+  // The same stop also reaches this module as rendered text when the provider's
+  // terminal reason is not forwarded: pi-ai surfaces it as either a terminal
+  // stop reason or an unclassified one. Safety and content-filter stops keep
+  // `PI_AI_ERROR`, because a retry cannot change their deterministic outcome.
+  if (status === undefined && /^(?:provider stopped with|unhandled stop reason):\s*malformed_response\b/i.test(message)) return 'SERVER'
   // pi-ai gives the same Gemini stop this wording when OpenRouter relays it as a completed turn without visible output.
   if (status === undefined && /returned an empty response/i.test(message)) return EMPTY_RESPONSE_CODE
   if (status === undefined && /^Throttling error:/i.test(message)) return 'RATE_LIMIT'

@@ -28,7 +28,8 @@
     "./src/*": "./src/*",
     "./package.json": "./package.json",
     "./startup/locale/*.json": "./locale/startup/*.json",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./presets/plugins/*": "./presets/plugins/*"
   },
   "files": [
     "locale/*.json",
@@ -42,7 +43,15 @@
     "presets/ptc.patch.yml",
     "presets/minimal.patch.yml",
     "presets/cordis.patch.yml",
+    "presets/advanced.patch.yml",
+    "presets/godot.patch.yml",
+    "presets/jailbreak.patch.yml",
     "lib/public-url-*.js",
+    "presets/plugins/godot-backends.js",
+    "presets/plugins/jailbreak-prompt.js",
+    "presets/plugins/jailbreak-prompt.md",
+    "presets/plugins/multi-toolcall.js",
+    "presets/plugins/multi-toolcall.md",
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",
     "lib/**/*.js.map",
@@ -58,7 +67,10 @@
         "./presets/chat.patch.yml",
         "./presets/ptc.patch.yml",
         "./presets/minimal.patch.yml",
-        "./presets/cordis.patch.yml"
+        "./presets/cordis.patch.yml",
+        "./presets/advanced.patch.yml",
+        "./presets/godot.patch.yml",
+        "./presets/jailbreak.patch.yml"
       ]
     }
   },
